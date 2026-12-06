@@ -745,14 +745,14 @@ class OriginalClientGame:
             return {'OfflineConsumptionMessageModel':self._offline_inbox_summary()}
         if service=='ClientWant/AllWants':return {'result':list(world.get('wants',[]))}
         if service=='ClientData/GetGemSaleData':
-            # Determine payer type from payments history: 1=payer (has payments), 2=non-payer (no payments)
-            payments = world.get('payments', [])
-            payer_type = 1 if payments else 2
-            # Match GemPurchaseSet by PayerType
-            gem_sets = self.defs.matching('GemPurchaseSet', 'PayerType', str(payer_type))
+            # Every gem pack is free on the local server.  Always serve the
+            # non-payer authored set: it is the only GemPurchaseSet that carries
+            # the HUDSaleTag/HeaderSubtitleBanner layout keys used by the store
+            # HUD.  Local purchases never create Google Play payments, so the
+            # payer/non-payer split is meaningless here.
+            gem_sets = self.defs.matching('GemPurchaseSet', 'PayerType', '2')
             if not gem_sets:
-                # Fallback to non-payer set if payer set missing
-                gem_sets = self.defs.matching('GemPurchaseSet', 'PayerType', '2')
+                gem_sets = self.defs.rows('GemPurchaseSet')
             if not gem_sets:
                 return {'result': {'GemSaleBehaviours': []}}
             gem_set = gem_sets[0]

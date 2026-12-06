@@ -37,8 +37,11 @@ This update brings the improvements developed since the last public release,
   instead of the retired Google Play screen: tapping an offer shows gem bubbles
   at the counter, plays the purchase sounds, and updates the HUD by the offer's
   amount. No Play purchase or receipt is involved. The gem **+** button opens
-  this working store again, and gems can also be added from **Settings -> Gems**
-  in the launcher.
+  this working store again even when the BlueStacks instance has no Google
+  Play account signed in. Cards show a single **Free** label with no
+  struck-through price, sale badge or "First-time Buyer Sale!" subtitle; the
+  bottom-right **Get Gems** tile stays visible but no longer opens the broken
+  Offer Wall. Gems can also be added from **Settings -> Gems** in the launcher.
 
 ## Updating and keeping your save
 
@@ -67,12 +70,12 @@ seasonal/clothing features and reported visual/input stalls remain under
 investigation. If background music distorts, give the BlueStacks instance at
 least four CPU cores (Settings -> Performance) and restart it; the launcher's
 Settings -> Game audio card reports the current allocation. In-game gem offers
-are fulfilled by the local server rather than Google Play, so no Play purchase
-or receipt is involved; gems can also be added from **Settings -> Gems** in the
-launcher. Server improvements do not guarantee a particular frame rate or speed
+are fulfilled by the local server rather than Google Play, so no Play purchase,
+receipt or signed-in Play account is required; gems can also be added from
+**Settings -> Gems** in the launcher. Server improvements do not guarantee a particular frame rate or speed
 multiplier on every computer.
 
-Validation includes 254 automated tests, large-save performance checks, dependency
+Validation includes 262 automated tests, large-save performance checks, dependency
 audits and a packaged-server smoke check. These do not replace testing every
 gameplay interaction on every BlueStacks version. If a problem remains, export
 the latest session through **Diagnostics** and send the report privately.

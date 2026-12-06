@@ -71,13 +71,60 @@ GEM_PURCHASE_CALL_PATCHED=0xE2850801    # add r0, r5, #0x10000
 GEM_PURCHASE_BRANCH=0x3199e4            # bl Script_2031_PaymentsModelMakePayment
 GEM_PURCHASE_BRANCH_ORIGINAL=0xEB02B18F
 GEM_PURCHASE_BRANCH_PATCHED=0xEB030A1F  # bl Script_2290_ServerBuyStoreItem
-# After a real Play request Script_0319 switches to state 410 (Purchase In
-# Progress), which waits for a billing callback that the local flow never
-# receives.  The refresh transition below returns to the gem dialog (state
-# 319) instead, matching the post-purchase path used by Script_2033.
+# The local server fulfils the pack inside the tap handler.  The client's
+# original next-state request pointed at 410, the "Payment Status" progress
+# dialog; that dialog only closes when a Google Play billing callback arrives,
+# and we never create a Play payment, so it sat on screen until the user
+# pressed Back.  Close the gem dialog instead: state 0 ends the current dialog
+# and returns to the village, exactly like Back does.  Do NOT point this at
+# 319: Script_0319's update path re-sends the selected offer every frame while
+# no Play payment is pending, which loops purchases and sounds.
 GEM_PURCHASE_STATE=0x319a78             # movw r1, #410
 GEM_PURCHASE_STATE_ORIGINAL=0xE300119A
-GEM_PURCHASE_STATE_PATCHED=0xE300113F  # movw r1, #319
+GEM_PURCHASE_STATE_PATCHED=0xE3001000  # movw r1, #0 (close the dialog)
+
+# Script_0319_StateDialogGemPurchase first asks Google Play whether payments
+# are possible.  A device without a signed-in Play account gets a zero result,
+# which branches to the "Store is not available" alert (and repeated taps pile
+# up those alerts until the client dies).  The local server fulfils every gem
+# pack itself, so that verdict is irrelevant here.  Keep the call (and any
+# billing side effects) but drop the branch to the alert so the authored gem
+# dialog opens without requiring a Play account.
+GEM_STORE_AVAILABILITY_BRANCH=0x3198c0
+GEM_STORE_AVAILABILITY_BRANCH_ORIGINAL=0x0A000233  # beq 0x31a194
+GEM_STORE_AVAILABILITY_BRANCH_PATCHED=0xE1A00000   # nop
+
+# Script_3126_IAP_InitPanels (0x43f79c) calls CanMakePayments and branches to
+# the "Store is not available" alert at 0x43f994 when it returns zero.  This
+# runs during IAP panel initialisation and was firing repeatedly on a device
+# with no Play account.  Neutralise the failure branch; the panel code still
+# runs but no longer depends on a signed-in Play account.
+IAP_INIT_CANMAKE_BRANCH=0x43f7a4
+IAP_INIT_CANMAKE_BRANCH_ORIGINAL=0x0A000071      # beq 0x43f970
+IAP_INIT_CANMAKE_BRANCH_PATCHED=0xE1A00000       # nop
+
+# Script_2032_PaymentsModelIsBlocked (0x3c6108) calls CanMakePayments.  On
+# the first zero result it returns "blocked" (1) silently, but on subsequent
+# calls (r6 != 0) it branches to the same alert at 0x3c61ac.  Neutralise that
+# branch so the repeated-alert loop cannot happen.
+PAYMENTS_MODEL_CANMAKE_BRANCH=0x3c6118
+PAYMENTS_MODEL_CANMAKE_BRANCH_ORIGINAL=0x1A00001B  # bne 0x3c618c
+PAYMENTS_MODEL_CANMAKE_BRANCH_PATCHED=0xE1A00000    # nop
+
+# Script_0319_StateDialogGemPurchase builds the offer panels only when
+# Script_2032_PaymentsModelIsBlocked returns zero.  Without a signed-in Play
+# account it returns one, so state 1 skips the entire panel-building block and
+# state 2 finds no offers, requests state 320, and Script_0320 immediately
+# reopens state 319: the dialog opens and closes forever and the store never
+# appears.  The local server fulfils the offers, so force the authored build
+# path here: zero the blocked flag and make the branch unconditional.  This
+# leaves Script_2032 itself untouched for any other caller.
+GEM_STORE_BLOCKED_FLAG=0x3197b4          # subs r6, r0, #0
+GEM_STORE_BLOCKED_FLAG_ORIGINAL=0xE2506000
+GEM_STORE_BLOCKED_FLAG_PATCHED=0xE3A06000  # mov r6, #0
+GEM_STORE_BLOCKED_BRANCH=0x3197b8        # beq 0x31a3d4
+GEM_STORE_BLOCKED_BRANCH_ORIGINAL=0x0A000305
+GEM_STORE_BLOCKED_BRANCH_PATCHED=0xEA000305  # b 0x31a3d4
 
 # Script_2246_ServerProcessMessages only accepts the type-1 inventory-refresh
 # message once every 60 seconds.  A local gem pack must update the wallet on
@@ -137,6 +184,68 @@ GEM_FEEDBACK_TRAMPOLINE=bytes([
 ])
 
 
+# GI_APPSTORE_GetPriceForID (0x226b3c) is a thin wrapper that tail-calls the
+# Java helper PDNativeMethods.JAVA_GetPriceForID.  With no Play product record
+# for the delisted package that helper answers with the literal text "error",
+# which is what the offer cards showed as their price.  Gem packs are fulfilled
+# by the local server for no real money, so return a static authored "Free"
+# label instead of the Java answer.
+#
+# The replacement keeps the original call contract (r0 = price text, r1 is
+# ignored) and is position independent: load the string's cave-relative delta,
+# add the pc, return.  No ELF relocation covers the literal slot, so a plain
+# delta stays correct after libhoudini relocates the library.  The string sits
+# in the same zero gap as the purchase-feedback trampoline, so the cave must
+# already be mapped by add_gem_purchase_feedback (this patch runs after it).
+GEM_FREE_PRICE_FUNCTION=0x226b3c
+GEM_FREE_PRICE_WORDS=(0xE59F0018,0xE1A03001,0xE59F2014,0xE3A0102A,
+                      0xE79F0000,0xE79F2002,0xE5900000,0xEA02846B)
+GEM_FREE_PRICE_PATCH_WORDS=(0xE59F001C,   # ldr r0,[pc,#0x1c] -> literal
+                            0xE08F0000,   # add r0,pc,r0
+                            0xE12FFF1E)   # bx lr
+GEM_FREE_PRICE_LITERAL=0x226b60        # existing pool word used above
+GEM_FREE_PRICE_LITERAL_ORIGINAL=0x3F90A8
+GEM_FREE_PRICE_STR_VADDR=0x60dba8      # "Free\0", past the feedback trampoline
+GEM_FREE_PRICE_TEXT=b'Free\x00'
+# add r0,pc,r0 runs at 0x226b40, so its pc is 0x226b48.
+GEM_FREE_PRICE_PC_BASE=GEM_FREE_PRICE_FUNCTION+0xC
+
+# The authored sale card's ButtonCopy is
+#   [z0.7][s&ffff0000x0.075]@REGULAR_PRICE@[/s][z1.0]\n@SALE_PRICE@
+# (the newline is a real 0x0a byte in the decompressed game table).  Both
+# @REGULAR_PRICE@ and @SALE_PRICE@ resolve to the same local "Free" label, so
+# the two-token replace leaves a struck-through "Free" above a second "Free".
+# Repoint the first token literal at the whole template: the first replace then
+# consumes the decorated string and substitutes the single price, and the
+# second token no longer matches.  The template lives in the same mapped code
+# cave as the price/feedback stubs.
+GEM_CARD_TEMPLATE_TOKEN_LITERAL=0x31a3a4
+GEM_CARD_TEMPLATE_TOKEN_ORIGINAL=0x29220C
+GEM_CARD_TEMPLATE_TOKEN_PC_BASE=0x31AC0C   # add r2,pc,r2 at 0x31ac04
+GEM_CARD_TEMPLATE_VADDR=0x60DC00
+# The source string still carries the XML entity "&amp;" at replace time; the
+# client only decodes it when it renders the markup, so the template must be
+# matched in its raw form.
+GEM_CARD_TEMPLATE=(b'[z0.7][s&amp;ffff0000x0.075]@REGULAR_PRICE@[/s]'
+                   b'[z1.0]\n@SALE_PRICE@\x00')
+
+# The sale badge is a separate lookup keyed by SaleTag/SaleTagCopy.  Rename
+# both literals in place to same-length variants so the card lookup misses;
+# the authored non-sale set already omits these keys, so a miss is safe.
+GEM_SALE_BADGE_KEYS=(
+    (0x5ADC3C, b'SaleTag\x00', b'SaleTaw\x00'),
+    (0x5ADC44, b'SaleTagCopy\x00', b'SaleTagCopx\x00'),
+)
+
+# Tapping the authored "Get Gems"/"Free!" tile (PanelType 2) opens
+# Script_0392_StateDialogOfferWall, which cannot load and leaves a black
+# screen.  Redirect only that branch (keep it conditional on PanelType == 2)
+# to the item loop's continue label so the tile stays visible but does nothing.
+GEM_OFFER_WALL_BRANCH=0x31999C
+GEM_OFFER_WALL_BRANCH_ORIGINAL=0x0A00050B  # beq 0x31add0
+GEM_OFFER_WALL_BRANCH_PATCHED=0x0AFFFFED   # beq 0x319958 (continue item loop)
+
+
 def digest(path:Path)->str:
     with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
 
@@ -149,6 +258,18 @@ def _replace_arm_word(data:bytes,offset:int,original:int,patched:int)->bytes:
         raise ValueError(f'Unsupported client build at {offset:#x}: '
                          f'found {found:#010x} expected {original:#010x}')
     return data[:offset]+struct.pack('<I',patched)+data[offset+4:]
+
+def _replace_bytes(data:bytes,offset:int,original:bytes,patched:bytes)->bytes:
+    """Swap one verified string literal without changing its length."""
+    if len(patched)!=len(original):
+        raise ValueError('Replacement must preserve the original byte length')
+    if len(data) < offset+len(original):
+        raise ValueError('Unsupported client build: native library is too small')
+    found=bytes(data[offset:offset+len(original)])
+    if found!=original:
+        raise ValueError(f'Unsupported client build at {offset:#x}: '
+                         f'found {found!r} expected {original!r}')
+    return data[:offset]+patched+data[offset+len(original):]
 
 def neutralize_gem_screen(data:bytes)->bytes:
     """Make the delisted gem screen unreachable instead of crashing the client."""
@@ -168,6 +289,58 @@ def redirect_gem_purchase(data:bytes)->bytes:
                            GEM_PURCHASE_BRANCH_PATCHED)
     return _replace_arm_word(data,GEM_PURCHASE_STATE,GEM_PURCHASE_STATE_ORIGINAL,
                              GEM_PURCHASE_STATE_PATCHED)
+
+def allow_iap_init_without_play_account(data:bytes)->bytes:
+    """Stop IAP panel init from showing the store-unavailable alert.
+
+    Script_3126_IAP_InitPanels calls GI_APPSTORE_CanMakePayments and branches
+    to the alert when it returns zero.  Neutralise only that branch; the call
+    and any billing initialisation it does are preserved.
+    """
+    return _replace_arm_word(data,IAP_INIT_CANMAKE_BRANCH,
+                             IAP_INIT_CANMAKE_BRANCH_ORIGINAL,
+                             IAP_INIT_CANMAKE_BRANCH_PATCHED)
+
+def allow_payments_model_without_play_account(data:bytes)->bytes:
+    """Stop PaymentsModelIsBlocked from looping the store-unavailable alert.
+
+    Script_2032_PaymentsModelIsBlocked calls CanMakePayments; if it returns
+    zero and r6 is already non-zero, it branches to the alert at 0x3c618c.
+    Neutralise that branch so the function returns "blocked" silently instead
+    of piling up alerts.
+    """
+    return _replace_arm_word(data,PAYMENTS_MODEL_CANMAKE_BRANCH,
+                             PAYMENTS_MODEL_CANMAKE_BRANCH_ORIGINAL,
+                             PAYMENTS_MODEL_CANMAKE_BRANCH_PATCHED)
+
+def allow_gem_store_without_play_account(data:bytes)->bytes:
+    """Open the authored gem dialog even when Play reports no payment ability.
+
+    Script_0319_StateDialogGemPurchase calls GI_APPSTORE_CanMakePayments and
+    branches to the "Store is not available" alert when it returns zero.  Gem
+    packs are fulfilled by the local server, so the dialog must not depend on
+    a signed-in Play account.  The call itself is preserved (it may initialise
+    billing state); only its failure branch is neutralised.
+    """
+    return _replace_arm_word(data,GEM_STORE_AVAILABILITY_BRANCH,
+                             GEM_STORE_AVAILABILITY_BRANCH_ORIGINAL,
+                             GEM_STORE_AVAILABILITY_BRANCH_PATCHED)
+
+def open_gem_store_without_play_account(data:bytes)->bytes:
+    """Build the gem-offer panels even when Play reports payments are blocked.
+
+    Script_0319_StateDialogGemPurchase gates its entire panel-building block on
+    Script_2032_PaymentsModelIsBlocked returning zero.  With no Play account it
+    returns one, so the panels are never built and the dialog open/close loop
+    never settles.  Zero the flag and make the branch unconditional so the
+    authored store is constructed; Script_2032 itself is left untouched.
+    """
+    data=_replace_arm_word(data,GEM_STORE_BLOCKED_FLAG,
+                           GEM_STORE_BLOCKED_FLAG_ORIGINAL,
+                           GEM_STORE_BLOCKED_FLAG_PATCHED)
+    return _replace_arm_word(data,GEM_STORE_BLOCKED_BRANCH,
+                             GEM_STORE_BLOCKED_BRANCH_ORIGINAL,
+                             GEM_STORE_BLOCKED_BRANCH_PATCHED)
 
 def enable_inventory_refresh_every_purchase(data:bytes)->bytes:
     """Remove the client's 60-second throttle on inventory-refresh messages."""
@@ -227,6 +400,85 @@ def add_gem_purchase_feedback(data:bytes)->bytes:
     struct.pack_into('<I', data, branch_off, GEM_FEEDBACK_PATCH_PATCHED)
     return bytes(data)
 
+def show_free_gem_prices(data:bytes)->bytes:
+    """Make GI_APPSTORE_GetPriceForID return the authored "Free" label.
+
+    The Java helper behind this wrapper reports "error" when the delisted
+    package has no Play product record.  Replace the wrapper with a tiny
+    position-independent stub that returns a static string living in the
+    already-mapped code cave, so offer cards read "Free" instead of "error".
+    """
+    if len(data) < GEM_FREE_PRICE_STR_VADDR+len(GEM_FREE_PRICE_TEXT):
+        raise ValueError('Unsupported client build: library too small for price label')
+    # The cave must be mapped (and readable) before we point at it.
+    e_phoff = struct.unpack_from('<I', data, 0x1c)[0]
+    e_phentsize = struct.unpack_from('<H', data, 0x2a)[0]
+    e_phnum = struct.unpack_from('<H', data, 0x2c)[0]
+    if e_phnum < 3 or e_phentsize != 32:
+        raise ValueError('Unsupported client build: unexpected program header layout')
+    ph2_off = e_phoff + 2 * e_phentsize
+    seg = struct.unpack_from('<IIIIIIII', data, ph2_off)
+    if seg[1] != 0 or seg[2] != 0 or seg[4] < GEM_FREE_PRICE_STR_VADDR+len(GEM_FREE_PRICE_TEXT):
+        raise ValueError('Unsupported client build: code cave is not mapped; '
+                         'apply add_gem_purchase_feedback first')
+    for index,word in enumerate(GEM_FREE_PRICE_WORDS):
+        found=struct.unpack_from('<I',data,GEM_FREE_PRICE_FUNCTION+index*4)[0]
+        if found!=word:
+            raise ValueError(f'Unsupported client build at {GEM_FREE_PRICE_FUNCTION+index*4:#x}: '
+                             f'found {found:#010x} expected {word:#010x}')
+    literal=struct.unpack_from('<I',data,GEM_FREE_PRICE_LITERAL)[0]
+    if literal!=GEM_FREE_PRICE_LITERAL_ORIGINAL:
+        raise ValueError(f'Unsupported client build at {GEM_FREE_PRICE_LITERAL:#x}: '
+                         f'found {literal:#010x} expected {GEM_FREE_PRICE_LITERAL_ORIGINAL:#010x}')
+    start=GEM_FREE_PRICE_STR_VADDR
+    if any(b!=0 for b in data[start:start+len(GEM_FREE_PRICE_TEXT)]):
+        raise ValueError('Unsupported client build: price label slot is not empty')
+    data=bytearray(data)
+    for index,word in enumerate(GEM_FREE_PRICE_PATCH_WORDS):
+        struct.pack_into('<I',data,GEM_FREE_PRICE_FUNCTION+index*4,word)
+    delta=(GEM_FREE_PRICE_STR_VADDR-GEM_FREE_PRICE_PC_BASE)&0xFFFFFFFF
+    struct.pack_into('<I',data,GEM_FREE_PRICE_LITERAL,delta)
+    data[start:start+len(GEM_FREE_PRICE_TEXT)]=GEM_FREE_PRICE_TEXT
+    return bytes(data)
+
+def simplify_free_gem_card(data:bytes)->bytes:
+    """Drop the authored sale decoration from locally free gem cards.
+
+    The local server serves the HUD sale set so the top-left art and header
+    stay, but every card price is "Free".  The authored sale card draws a
+    struck-through regular price and a badge.  Replace the whole strike
+    template with the single price, rename the badge lookup keys so they miss,
+    and make the PanelType 2 offer tile inert.
+    """
+    data=_replace_arm_word(data,GEM_OFFER_WALL_BRANCH,
+                           GEM_OFFER_WALL_BRANCH_ORIGINAL,
+                           GEM_OFFER_WALL_BRANCH_PATCHED)
+    for offset,original,patched in GEM_SALE_BADGE_KEYS:
+        data=_replace_bytes(data,offset,original,patched)
+    # The cave must already be mapped by add_gem_purchase_feedback.
+    e_phoff=struct.unpack_from('<I',data,0x1c)[0]
+    e_phentsize=struct.unpack_from('<H',data,0x2a)[0]
+    e_phnum=struct.unpack_from('<H',data,0x2c)[0]
+    if e_phnum<3 or e_phentsize!=32:
+        raise ValueError('Unsupported client build: unexpected program header layout')
+    ph2_off=e_phoff+2*e_phentsize
+    seg=struct.unpack_from('<IIIIIIII',data,ph2_off)
+    end=GEM_CARD_TEMPLATE_VADDR+len(GEM_CARD_TEMPLATE)
+    if seg[1]!=0 or seg[2]!=0 or seg[4]<end:
+        raise ValueError('Unsupported client build: code cave is not mapped; '
+                         'apply add_gem_purchase_feedback first')
+    literal=struct.unpack_from('<I',data,GEM_CARD_TEMPLATE_TOKEN_LITERAL)[0]
+    if literal!=GEM_CARD_TEMPLATE_TOKEN_ORIGINAL:
+        raise ValueError(f'Unsupported client build at {GEM_CARD_TEMPLATE_TOKEN_LITERAL:#x}: '
+                         f'found {literal:#010x} expected {GEM_CARD_TEMPLATE_TOKEN_ORIGINAL:#010x}')
+    if any(b!=0 for b in data[GEM_CARD_TEMPLATE_VADDR:end]):
+        raise ValueError('Unsupported client build: card template slot is not empty')
+    data=bytearray(data)
+    delta=(GEM_CARD_TEMPLATE_VADDR-GEM_CARD_TEMPLATE_TOKEN_PC_BASE)&0xFFFFFFFF
+    struct.pack_into('<I',data,GEM_CARD_TEMPLATE_TOKEN_LITERAL,delta)
+    data[GEM_CARD_TEMPLATE_VADDR:end]=GEM_CARD_TEMPLATE
+    return bytes(data)
+
 def patch_library(data:bytes, transport_key: str | None = None, *,
                   gem_screen_inert: bool = False,
                   local_gem_purchases: bool = True)->bytes:
@@ -256,8 +508,14 @@ def patch_library(data:bytes, transport_key: str | None = None, *,
         data=neutralize_gem_sale_update(data)
     if local_gem_purchases:
         data=redirect_gem_purchase(data)
+        data=allow_gem_store_without_play_account(data)
+        data=allow_iap_init_without_play_account(data)
+        data=allow_payments_model_without_play_account(data)
+        data=open_gem_store_without_play_account(data)
         data=enable_inventory_refresh_every_purchase(data)
         data=add_gem_purchase_feedback(data)
+        data=show_free_gem_prices(data)
+        data=simplify_free_gem_card(data)
     if data==original:raise ValueError('No original endpoint strings were changed')
     return data
 

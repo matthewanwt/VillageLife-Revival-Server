@@ -5,13 +5,29 @@ import zipfile
 from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
-from prepare_original_client import (GEM_FEEDBACK_CAVE_VADDR,
+from prepare_original_client import (GEM_CARD_TEMPLATE,
+                                      GEM_CARD_TEMPLATE_TOKEN_LITERAL,
+                                      GEM_CARD_TEMPLATE_TOKEN_ORIGINAL,
+                                      GEM_CARD_TEMPLATE_TOKEN_PC_BASE,
+                                      GEM_CARD_TEMPLATE_VADDR,
+                                      GEM_FEEDBACK_CAVE_VADDR,
                                       GEM_FEEDBACK_CAVE_FILESZ,
                                       GEM_FEEDBACK_CURRENCY_STR_VADDR,
                                       GEM_FEEDBACK_PATCH_GEMAMOUNT,
                                       GEM_FEEDBACK_PATCH_ORIGINAL,
                                       GEM_FEEDBACK_PATCH_PATCHED,
                                       GEM_FEEDBACK_TRAMPOLINE,
+                                      GEM_FREE_PRICE_FUNCTION,
+                                      GEM_FREE_PRICE_LITERAL,
+                                      GEM_FREE_PRICE_LITERAL_ORIGINAL,
+                                      GEM_FREE_PRICE_PATCH_WORDS,
+                                      GEM_FREE_PRICE_PC_BASE,
+                                      GEM_FREE_PRICE_STR_VADDR,
+                                      GEM_FREE_PRICE_TEXT,
+                                      GEM_FREE_PRICE_WORDS,
+                                      GEM_OFFER_WALL_BRANCH,
+                                      GEM_OFFER_WALL_BRANCH_ORIGINAL,
+                                      GEM_OFFER_WALL_BRANCH_PATCHED,
                                       GEM_PURCHASE_BRANCH,
                                       GEM_PURCHASE_BRANCH_ORIGINAL,
                                       GEM_PURCHASE_BRANCH_PATCHED,
@@ -21,18 +37,41 @@ from prepare_original_client import (GEM_FEEDBACK_CAVE_VADDR,
                                       GEM_PURCHASE_STATE,
                                       GEM_PURCHASE_STATE_ORIGINAL,
                                       GEM_PURCHASE_STATE_PATCHED,
+                                      GEM_SALE_BADGE_KEYS,
                                       GEM_SALE_UPDATE, GEM_SALE_UPDATE_ORIGINAL,
                                       GEM_SALE_UPDATE_PATCHED, GEM_SCREEN_OPENER,
                                       GEM_SCREEN_OPENER_ORIGINAL,
                                       GEM_SCREEN_OPENER_PATCHED,
+                                      GEM_STORE_AVAILABILITY_BRANCH,
+                                      GEM_STORE_AVAILABILITY_BRANCH_ORIGINAL,
+                                      GEM_STORE_AVAILABILITY_BRANCH_PATCHED,
+                                      GEM_STORE_BLOCKED_BRANCH,
+                                      GEM_STORE_BLOCKED_BRANCH_ORIGINAL,
+                                      GEM_STORE_BLOCKED_BRANCH_PATCHED,
+                                      GEM_STORE_BLOCKED_FLAG,
+                                      GEM_STORE_BLOCKED_FLAG_ORIGINAL,
+                                      GEM_STORE_BLOCKED_FLAG_PATCHED,
+                                      IAP_INIT_CANMAKE_BRANCH,
+                                      IAP_INIT_CANMAKE_BRANCH_ORIGINAL,
+                                      IAP_INIT_CANMAKE_BRANCH_PATCHED,
+                                      PAYMENTS_MODEL_CANMAKE_BRANCH,
+                                      PAYMENTS_MODEL_CANMAKE_BRANCH_ORIGINAL,
+                                      PAYMENTS_MODEL_CANMAKE_BRANCH_PATCHED,
                                       INVENTORY_REFRESH_THROTTLE,
                                       INVENTORY_REFRESH_THROTTLE_ORIGINAL,
                                       INVENTORY_REFRESH_THROTTLE_PATCHED, PATCHES,
                                       add_gem_purchase_feedback,
+                                      allow_gem_store_without_play_account,
+                                      allow_iap_init_without_play_account,
+                                      allow_payments_model_without_play_account,
                                       enable_inventory_refresh_every_purchase,
                                       make_unsigned, neutralize_gem_sale_update,
-                                      neutralize_gem_screen, patch_library,
-                                      redirect_gem_purchase, unpack_game)
+                                      neutralize_gem_screen,
+                                      open_gem_store_without_play_account,
+                                      patch_library,
+                                      redirect_gem_purchase, show_free_gem_prices,
+                                      simplify_free_gem_card,
+                                      unpack_game)
 
 def _branch_target(data,offset):
     word=struct.unpack_from('<I',data,offset)[0]
@@ -64,10 +103,34 @@ def _set_patch_sites(data):
     struct.pack_into('<I',data,GEM_PURCHASE_CALL,GEM_PURCHASE_CALL_ORIGINAL)
     struct.pack_into('<I',data,GEM_PURCHASE_BRANCH,GEM_PURCHASE_BRANCH_ORIGINAL)
     struct.pack_into('<I',data,GEM_PURCHASE_STATE,GEM_PURCHASE_STATE_ORIGINAL)
+    struct.pack_into('<I',data,GEM_STORE_AVAILABILITY_BRANCH,
+                     GEM_STORE_AVAILABILITY_BRANCH_ORIGINAL)
+    struct.pack_into('<I',data,IAP_INIT_CANMAKE_BRANCH,
+                     IAP_INIT_CANMAKE_BRANCH_ORIGINAL)
+    struct.pack_into('<I',data,PAYMENTS_MODEL_CANMAKE_BRANCH,
+                     PAYMENTS_MODEL_CANMAKE_BRANCH_ORIGINAL)
+    struct.pack_into('<I',data,GEM_STORE_BLOCKED_FLAG,
+                     GEM_STORE_BLOCKED_FLAG_ORIGINAL)
+    struct.pack_into('<I',data,GEM_STORE_BLOCKED_BRANCH,
+                     GEM_STORE_BLOCKED_BRANCH_ORIGINAL)
     struct.pack_into('<I',data,INVENTORY_REFRESH_THROTTLE,
                      INVENTORY_REFRESH_THROTTLE_ORIGINAL)
     struct.pack_into('<I',data,GEM_FEEDBACK_PATCH_GEMAMOUNT,
                      GEM_FEEDBACK_PATCH_ORIGINAL)
+    for index,word in enumerate(GEM_FREE_PRICE_WORDS):
+        struct.pack_into('<I',data,GEM_FREE_PRICE_FUNCTION+index*4,word)
+    struct.pack_into('<I',data,GEM_FREE_PRICE_LITERAL,
+                     GEM_FREE_PRICE_LITERAL_ORIGINAL)
+    struct.pack_into('<I',data,GEM_OFFER_WALL_BRANCH,
+                     GEM_OFFER_WALL_BRANCH_ORIGINAL)
+    struct.pack_into('<I',data,GEM_CARD_TEMPLATE_TOKEN_LITERAL,
+                     GEM_CARD_TEMPLATE_TOKEN_ORIGINAL)
+    for offset,original,patched in GEM_SALE_BADGE_KEYS:
+        data[offset:offset+len(original)]=original
+    # The HUD sale art key must stay untouched by the store-card cleanup.
+    data[0x5ba164:0x5ba16f]=b'HUDSaleTag\x00'
+    data[0x5adb28:0x5adb3d]=b'HeaderSubtitleBanner\x00'
+    data[0x5adb40:0x5adb59]=b'HeaderSubtitleBannerCopy\x00'
 
 class PreparationTests(unittest.TestCase):
     def test_local_patch_rejects_unknown_client(self):
@@ -108,11 +171,60 @@ class PreparationTests(unittest.TestCase):
                          GEM_PURCHASE_CALL_PATCHED)
         self.assertEqual(struct.unpack_from('<I',prepared,GEM_PURCHASE_BRANCH)[0],
                          GEM_PURCHASE_BRANCH_PATCHED)
+        # A local purchase must not leave the client in the "Payment Status"
+        # dialog that waits for a Play callback; it closes the gem dialog.
         self.assertEqual(struct.unpack_from('<I',prepared,GEM_PURCHASE_STATE)[0],
                          GEM_PURCHASE_STATE_PATCHED)
+        # The gem dialog must not depend on a signed-in Google Play account.
+        self.assertEqual(struct.unpack_from('<I',prepared,
+                                             GEM_STORE_AVAILABILITY_BRANCH)[0],
+                         GEM_STORE_AVAILABILITY_BRANCH_PATCHED)
+        # IAP panel init must not depend on a signed-in Google Play account.
+        self.assertEqual(struct.unpack_from('<I',prepared,
+                                             IAP_INIT_CANMAKE_BRANCH)[0],
+                         IAP_INIT_CANMAKE_BRANCH_PATCHED)
+        # PaymentsModelIsBlocked must not loop the alert.
+        self.assertEqual(struct.unpack_from('<I',prepared,
+                                             PAYMENTS_MODEL_CANMAKE_BRANCH)[0],
+                         PAYMENTS_MODEL_CANMAKE_BRANCH_PATCHED)
+        # The blocked verdict must not skip panel construction.
+        self.assertEqual(struct.unpack_from('<I',prepared,
+                                             GEM_STORE_BLOCKED_FLAG)[0],
+                         GEM_STORE_BLOCKED_FLAG_PATCHED)
+        self.assertEqual(struct.unpack_from('<I',prepared,
+                                             GEM_STORE_BLOCKED_BRANCH)[0],
+                         GEM_STORE_BLOCKED_BRANCH_PATCHED)
         self.assertEqual(struct.unpack_from('<I',prepared,
                                              INVENTORY_REFRESH_THROTTLE)[0],
                          INVENTORY_REFRESH_THROTTLE_PATCHED)
+        # Offer cards must not read "error" when Play has no product record.
+        for index,word in enumerate(GEM_FREE_PRICE_PATCH_WORDS):
+            self.assertEqual(struct.unpack_from(
+                '<I',prepared,GEM_FREE_PRICE_FUNCTION+index*4)[0],word)
+        self.assertEqual(prepared[GEM_FREE_PRICE_STR_VADDR:
+                                  GEM_FREE_PRICE_STR_VADDR+len(GEM_FREE_PRICE_TEXT)],
+                         GEM_FREE_PRICE_TEXT)
+        # The sale card's whole strike template must be replaced by the single
+        # price, and the badge/header keys must stop matching.
+        delta=struct.unpack_from('<I',prepared,
+                                 GEM_CARD_TEMPLATE_TOKEN_LITERAL)[0]
+        self.assertEqual((delta+GEM_CARD_TEMPLATE_TOKEN_PC_BASE)&0xFFFFFFFF,
+                         GEM_CARD_TEMPLATE_VADDR)
+        self.assertEqual(prepared[GEM_CARD_TEMPLATE_VADDR:
+                                  GEM_CARD_TEMPLATE_VADDR+len(GEM_CARD_TEMPLATE)],
+                         GEM_CARD_TEMPLATE)
+        for offset,original,patched in GEM_SALE_BADGE_KEYS:
+            self.assertEqual(prepared[offset:offset+len(patched)],patched)
+        # The sale subtitle must render as authored.
+        self.assertEqual(prepared[0x5adb28:0x5adb3d],b'HeaderSubtitleBanner\x00')
+        self.assertEqual(prepared[0x5adb40:0x5adb59],
+                         b'HeaderSubtitleBannerCopy\x00')
+        # The top-left HUD sale art key must remain intact.
+        self.assertEqual(prepared[0x5ba164:0x5ba16f],b'HUDSaleTag\x00')
+        # The PanelType 2 "Get Gems" tile must be inert, not open the Offer Wall.
+        self.assertEqual(struct.unpack_from('<I',prepared,
+                                             GEM_OFFER_WALL_BRANCH)[0],
+                         GEM_OFFER_WALL_BRANCH_PATCHED)
         # The feedback hook must branch into the mapped code cave.
         self.assertEqual(struct.unpack_from('<I',prepared,
                                             GEM_FEEDBACK_PATCH_GEMAMOUNT)[0],
@@ -173,6 +285,126 @@ class PreparationTests(unittest.TestCase):
                 bytearray(max(GEM_SALE_UPDATE,INVENTORY_REFRESH_THROTTLE)+8))
         with self.assertRaisesRegex(ValueError,'too small'):
             enable_inventory_refresh_every_purchase(b'\x00'*16)
+    def test_gem_store_availability_patch_requires_the_known_build(self):
+        library=bytearray(GEM_STORE_AVAILABILITY_BRANCH+8)
+        struct.pack_into('<I',library,GEM_STORE_AVAILABILITY_BRANCH,
+                         GEM_STORE_AVAILABILITY_BRANCH_ORIGINAL)
+        patched=allow_gem_store_without_play_account(bytes(library))
+        self.assertEqual(struct.unpack_from('<I',patched,
+                                            GEM_STORE_AVAILABILITY_BRANCH)[0],
+                         GEM_STORE_AVAILABILITY_BRANCH_PATCHED)
+        with self.assertRaisesRegex(ValueError,'Unsupported client build'):
+            allow_gem_store_without_play_account(
+                bytearray(GEM_STORE_AVAILABILITY_BRANCH+8))
+        with self.assertRaisesRegex(ValueError,'too small'):
+            allow_gem_store_without_play_account(b'\x00'*16)
+    def test_iap_init_availability_patch_requires_the_known_build(self):
+        library=bytearray(IAP_INIT_CANMAKE_BRANCH+8)
+        struct.pack_into('<I',library,IAP_INIT_CANMAKE_BRANCH,
+                         IAP_INIT_CANMAKE_BRANCH_ORIGINAL)
+        patched=allow_iap_init_without_play_account(bytes(library))
+        self.assertEqual(struct.unpack_from('<I',patched,
+                                            IAP_INIT_CANMAKE_BRANCH)[0],
+                         IAP_INIT_CANMAKE_BRANCH_PATCHED)
+        with self.assertRaisesRegex(ValueError,'Unsupported client build'):
+            allow_iap_init_without_play_account(
+                bytearray(IAP_INIT_CANMAKE_BRANCH+8))
+        with self.assertRaisesRegex(ValueError,'too small'):
+            allow_iap_init_without_play_account(b'\x00'*16)
+    def test_payments_model_availability_patch_requires_the_known_build(self):
+        library=bytearray(PAYMENTS_MODEL_CANMAKE_BRANCH+8)
+        struct.pack_into('<I',library,PAYMENTS_MODEL_CANMAKE_BRANCH,
+                         PAYMENTS_MODEL_CANMAKE_BRANCH_ORIGINAL)
+        patched=allow_payments_model_without_play_account(bytes(library))
+        self.assertEqual(struct.unpack_from('<I',patched,
+                                            PAYMENTS_MODEL_CANMAKE_BRANCH)[0],
+                         PAYMENTS_MODEL_CANMAKE_BRANCH_PATCHED)
+        with self.assertRaisesRegex(ValueError,'Unsupported client build'):
+            allow_payments_model_without_play_account(
+                bytearray(PAYMENTS_MODEL_CANMAKE_BRANCH+8))
+        with self.assertRaisesRegex(ValueError,'too small'):
+            allow_payments_model_without_play_account(b'\x00'*16)
+    def test_gem_store_blocked_gate_patch_requires_the_known_build(self):
+        library=bytearray(GEM_STORE_BLOCKED_BRANCH+8)
+        struct.pack_into('<I',library,GEM_STORE_BLOCKED_FLAG,
+                         GEM_STORE_BLOCKED_FLAG_ORIGINAL)
+        struct.pack_into('<I',library,GEM_STORE_BLOCKED_BRANCH,
+                         GEM_STORE_BLOCKED_BRANCH_ORIGINAL)
+        patched=open_gem_store_without_play_account(bytes(library))
+        self.assertEqual(struct.unpack_from('<I',patched,
+                                            GEM_STORE_BLOCKED_FLAG)[0],
+                         GEM_STORE_BLOCKED_FLAG_PATCHED)
+        self.assertEqual(struct.unpack_from('<I',patched,
+                                            GEM_STORE_BLOCKED_BRANCH)[0],
+                         GEM_STORE_BLOCKED_BRANCH_PATCHED)
+        with self.assertRaisesRegex(ValueError,'Unsupported client build'):
+            open_gem_store_without_play_account(
+                bytearray(GEM_STORE_BLOCKED_BRANCH+8))
+        with self.assertRaisesRegex(ValueError,'too small'):
+            open_gem_store_without_play_account(b'\x00'*16)
+    def test_free_price_label_returns_a_cave_string(self):
+        library=_synthetic_library()
+        _set_patch_sites(library)
+        mapped=add_gem_purchase_feedback(bytes(library))
+        patched=show_free_gem_prices(mapped)
+        for index,word in enumerate(GEM_FREE_PRICE_PATCH_WORDS):
+            self.assertEqual(struct.unpack_from(
+                '<I',patched,GEM_FREE_PRICE_FUNCTION+index*4)[0],word)
+        delta=struct.unpack_from('<I',patched,GEM_FREE_PRICE_LITERAL)[0]
+        # ldr loads the literal, add r0,pc,r0 turns it into the string address.
+        self.assertEqual((delta+GEM_FREE_PRICE_PC_BASE)&0xFFFFFFFF,
+                         GEM_FREE_PRICE_STR_VADDR)
+        self.assertEqual(patched[GEM_FREE_PRICE_STR_VADDR:
+                                  GEM_FREE_PRICE_STR_VADDR+len(GEM_FREE_PRICE_TEXT)],
+                         GEM_FREE_PRICE_TEXT)
+    def test_free_price_label_requires_the_known_build(self):
+        library=_synthetic_library()
+        _set_patch_sites(library)
+        mapped=add_gem_purchase_feedback(bytes(library))
+        # The cave must be mapped first, otherwise the stub would jump away.
+        with self.assertRaisesRegex(ValueError,'not mapped'):
+            show_free_gem_prices(bytes(library))
+        wrong=bytearray(mapped)
+        struct.pack_into('<I',wrong,GEM_FREE_PRICE_FUNCTION+4,0xDEADBEEF)
+        with self.assertRaisesRegex(ValueError,'Unsupported client build at'):
+            show_free_gem_prices(bytes(wrong))
+        drift=bytearray(mapped)
+        struct.pack_into('<I',drift,GEM_FREE_PRICE_LITERAL,0x1234)
+        with self.assertRaisesRegex(ValueError,'Unsupported client build at'):
+            show_free_gem_prices(bytes(drift))
+        with self.assertRaisesRegex(ValueError,'too small'):
+            show_free_gem_prices(b'\x00'*16)
+    def test_free_gem_card_cleanup_requires_the_known_build(self):
+        library=_synthetic_library()
+        _set_patch_sites(library)
+        # The cave must be mapped first, otherwise the template is unreadable.
+        with self.assertRaisesRegex(ValueError,'not mapped'):
+            simplify_free_gem_card(bytes(library))
+        mapped=add_gem_purchase_feedback(bytes(library))
+        prepared=simplify_free_gem_card(mapped)
+        self.assertEqual(struct.unpack_from('<I',prepared,
+                                            GEM_OFFER_WALL_BRANCH)[0],
+                         GEM_OFFER_WALL_BRANCH_PATCHED)
+        for offset,original,replacement in GEM_SALE_BADGE_KEYS:
+            self.assertEqual(prepared[offset:offset+len(replacement)],
+                             replacement)
+        self.assertEqual(prepared[0x5adb28:0x5adb3d],b'HeaderSubtitleBanner\x00')
+        self.assertEqual(prepared[0x5ba164:0x5ba16f],b'HUDSaleTag\x00')
+        wrong=bytearray(mapped)
+        struct.pack_into('<I',wrong,GEM_CARD_TEMPLATE_TOKEN_LITERAL,0x1234)
+        with self.assertRaisesRegex(ValueError,'Unsupported client build at'):
+            simplify_free_gem_card(bytes(wrong))
+        dirty=bytearray(mapped)
+        dirty[GEM_CARD_TEMPLATE_VADDR]=0xFF
+        with self.assertRaisesRegex(ValueError,'card template slot is not empty'):
+            simplify_free_gem_card(bytes(dirty))
+        bad_key=bytearray(mapped)
+        offset,original,_=GEM_SALE_BADGE_KEYS[0]
+        bad_key[offset]=ord('X')
+        with self.assertRaisesRegex(ValueError,'Unsupported client build at'):
+            simplify_free_gem_card(bytes(bad_key))
+        with self.assertRaisesRegex(ValueError,'too small'):
+            simplify_free_gem_card(b'\x00'*16)
     def test_gem_purchase_redirect_requires_the_known_build(self):
         with self.assertRaisesRegex(ValueError,'Unsupported client build'):
             redirect_gem_purchase(bytearray(max(GEM_SALE_UPDATE,INVENTORY_REFRESH_THROTTLE)+8))

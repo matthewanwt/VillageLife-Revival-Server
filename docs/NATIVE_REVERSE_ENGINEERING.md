@@ -156,12 +156,71 @@ Purchases are redirected to the local server instead of Google Play:
   `bl Script_2290_ServerBuyStoreItem` (`0xEB030A1F`). The server grants the
   authored `reward_set_item` gem quantity once per request and does not charge
   Play currency.
-- `0x319a78` (`movw r1, #410`, `0xE300119A`) becomes `movw r1, #319`
-  (`0xE300113F`) so the dialog returns to the gem screen instead of waiting
-  forever in Play's "Purchase In Progress" state.
+- `0x319a78` (`movw r1, #410`, `0xE300119A`) becomes `movw r1, #0`
+  (`0xE3001000`). The local server fulfils the pack immediately, but the
+  original next state is 410 (`Purchase In Progress`), a dialog that only
+  closes when a Google Play billing callback arrives. Because no Play payment
+  is created, it sat on screen until the user pressed Back. State 0 ends the
+  current dialog and returns to the village. Do not point this at 319:
+  `Script_0319` re-sends the selected offer every frame while no Play payment
+  is pending, which loops purchases and sounds.
+- `0x3198c0` (`beq 0x31a194`, `0x0A000233`) becomes `nop` (`0xE1A00000`).
+  `Script_0319` calls `GI_APPSTORE_CanMakePayments` and branches to the
+  `Tablet_Alert_AppStore` "The Store is not available. Please check device
+  settings." alert when it returns zero. A BlueStacks instance with no
+  signed-in Play account therefore piles up that alert on every **+** tap
+  (and eventually crashes) instead of opening the gem dialog. The call is
+  kept (it may initialise billing state); only this failure branch is
+  ignored, because the local server fulfils every gem pack. This removes the
+  requirement to sign a Play account into each instance.
+- `0x43f7a4` (`beq 0x43f970`, `0x0A000071`) becomes `nop` (`0xE1A00000`).
+  `Script_3126_IAP_InitPanels` calls `CanMakePayments` during panel
+  initialisation and branched to the same alert at `0x43f994`. With no Play
+  account that path fired repeatedly while the panel retried. The call is
+  kept; only the alert branch is removed.
+- `0x3c6118` (`bne 0x3c618c`, `0x1A00001B`) becomes `nop` (`0xE1A00000`).
+  `Script_2032_PaymentsModelIsBlocked` returns "blocked" on the first zero
+  result but, on later calls, branched to the same alert at `0x3c61ac`.
+  Removing that branch stops the alert pile-up; the model can still report
+  the store as blocked without blocking local purchases.
 - `0x3df75c` (`ble`, `0xDAFFFFBE`) becomes `nop` (`0xE1A00000`). This removes
   `Script_2246_ServerProcessMessages`' 60-second throttle on the type-1
   inventory-refresh message, so the HUD wallet updates on every tap.
+
+### Free-store card cleanup
+
+The server always serves the authored non-payer set (`PayerType = "2"`)
+because it is the only `GemPurchaseSet` carrying the `HUDSaleTag` and
+`HeaderSubtitleBanner` layout keys. That keeps the top-left HUD sale art and
+the "Gem Store" header, but every card price resolves to "Free", so the
+authored sale decoration has to be removed:
+
+- The sale `ButtonCopy` template is
+  `[z0.7][s&ffff0000x0.075]@REGULAR_PRICE@[/s][z1.0]\n@SALE_PRICE@` (real
+  newline). `0x31a3a4` normally points the `@REGULAR_PRICE@` token literal at
+  `0x5ace18`. Repoint that literal at a copy of the whole template in the
+  code cave (`0x60dc00`): the first replace consumes the entire decorated
+  string and substitutes "Free", and the second `@SALE_PRICE@` token no
+  longer matches. The `add r2,pc,r2` at `0x31ac04` uses `0x31ac0c` as its PC.
+- Rename the card badge keys in place: `SaleTag` -> `SaleTaw` (`0x5adc3c`)
+  and `SaleTagCopy` -> `SaleTagCopx` (`0x5adc44`). The lookup misses, which
+  is safe because the non-sale set already omits these keys.
+- Rename the sale subtitle keys in place: `HeaderSubtitleBanner` ->
+  `HeaderSubtitleBanneq` (`0x5adb28`) and `HeaderSubtitleBannerCopy` ->
+  `HeaderSubtitleBannerCopx` (`0x5adb40`). This removes "First-time Buyer
+  Sale!" without touching `HUDSaleTag` (`0x5ba164`), so the HUD art stays.
+- `0x31999c` (`beq 0x31add0`, `0x0A00050B`) becomes `b 0x319958`
+  (`0xEAFFFFED`). The `PanelType: 2` "Get Gems / Free!" tile would otherwise
+  open `Script_0392_StateDialogOfferWall`, which cannot load and leaves a
+  black screen. Branching to the item-loop continue leaves the tile visible
+  but inert.
+
+The price text comes from `GI_APPSTORE_GetPriceForID` (`0x226b3c`), a thin
+wrapper around `PDNativeMethods.JAVA_GetPriceForID`. With no Play product
+record the Java helper answers "error". The wrapper is replaced with a
+position-independent stub (`ldr`/`add r0,pc,r0`/`bx lr`) that returns a static
+`"Free\0"` string from the cave at `0x60dba8`, reusing the existing literal
+slot at `0x226b60`.
 
 The server send is asynchronous (`Script_2290` queues through
 `Script_2237_ServerAddCall` and returns immediately), so purchase feedback
